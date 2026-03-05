@@ -14,6 +14,10 @@ from dotenv import load_dotenv
 CSV_FIELDS = ["id", "name", "priceRegular", "price", "brand"]
 BASE_URL = "https://api.lenta.com"
 CATALOG_ITEMS_ENDPOINT = "/v1/catalog/items"
+DEFAULT_CATEGORY_ID = 17036
+PAGE_LIMIT = 150
+MAX_RETRY_ATTEMPTS = 5
+RETRY_BACKOFF_SECONDS = 1.0
 
 
 @dataclass
@@ -172,7 +176,7 @@ class LentaClient:
     def fetch_catalog_items(
         self,
         category_id: int,
-        limit: int = 500,
+        limit: int = PAGE_LIMIT,
         offset: int = 0,
     ) -> Dict[str, Any]:
         url = f"{BASE_URL}{CATALOG_ITEMS_ENDPOINT}"
@@ -203,6 +207,34 @@ class LentaClient:
         response.raise_for_status()
         return response.json()
 
+    def fetch_catalog_items_with_retry(
+        self,
+        category_id: int,
+        limit: int,
+        offset: int,
+        max_attempts: int = MAX_RETRY_ATTEMPTS,
+        backoff_seconds: float = RETRY_BACKOFF_SECONDS,
+    ) -> Dict[str, Any]:
+        last_error: Optional[Exception] = None
+
+        for attempt in range(1, max_attempts + 1):
+            try:
+                data = self.fetch_catalog_items(category_id=category_id, limit=limit, offset=offset)
+                items = data.get("items")
+                if not isinstance(items, list):
+                    raise ValueError("Response does not contain 'items' list")
+                return data
+            except (requests.exceptions.RequestException, ValueError) as e:
+                last_error = e
+                if attempt == max_attempts:
+                    break
+                sleep_for = backoff_seconds * attempt
+                print(f"Request failed (attempt {attempt}/{max_attempts}), retrying in {sleep_for:.1f}s: {e}")
+                time.sleep(sleep_for)
+
+        assert last_error is not None
+        raise last_error
+
 
 def main() -> None:
     load_dotenv()
@@ -212,18 +244,61 @@ def main() -> None:
     exporter = CsvExporter(output_dir=Path("results"))
 
     try:
-        data = client.fetch_catalog_items(category_id=17036, limit=500, offset=0)
-    except requests.exceptions.RequestException as e:
-        print(f"Error: {e}")
+        first_page = client.fetch_catalog_items_with_retry(
+            category_id=DEFAULT_CATEGORY_ID,
+            limit=PAGE_LIMIT,
+            offset=0,
+        )
+    except Exception as e:
+        print(f"Error fetching first page: {e}")
         return
 
-    filters_block = data.get("filters", {})
+    total = first_page.get("total")
+    items: List[Dict[str, Any]] = list(first_page.get("items", []))
+    seen_ids = {item.get("id") for item in items}
+
+    filters_block = first_page.get("filters", {})
     brand_extractor = BrandExtractor(filters_block)
 
-    exporter.write_json(data)
-    exporter.write_items_csv(data.get("items", []), brand_extractor)
+    if isinstance(total, int) and total > len(items):
+        offset = len(items)
+        while offset < total:
+            try:
+                page = client.fetch_catalog_items_with_retry(
+                    category_id=DEFAULT_CATEGORY_ID,
+                    limit=PAGE_LIMIT,
+                    offset=offset,
+                )
+            except Exception as e:
+                print(f"Error fetching page at offset {offset}: {e}")
+                break
 
-    print(f"Total items: {len(data.get('items', []))}")
+            page_items = page.get("items", [])
+            if not isinstance(page_items, list) or not page_items:
+                print(f"No items returned for offset {offset}, stopping pagination.")
+                break
+
+            new_items = []
+            for it in page_items:
+                it_id = it.get("id")
+                if it_id in seen_ids:
+                    continue
+                seen_ids.add(it_id)
+                new_items.append(it)
+
+            items.extend(new_items)
+            offset += len(page_items)
+
+    aggregated = {
+        "total": total if isinstance(total, int) else len(items),
+        "items": items,
+        "filters": filters_block,
+    }
+
+    exporter.write_json(aggregated)
+    exporter.write_items_csv(items, brand_extractor)
+
+    print(f"Total items written: {len(items)}")
 
 
 if __name__ == "__main__":
