@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, List, Optional
 import requests
 from dotenv import load_dotenv
 
-CSV_FIELDS = ["id", "name", "priceRegular", "price", "brand"]
+CSV_FIELDS = ("id", "name", "priceRegular", "price", "brand")
 BASE_URL = "https://api.lenta.com"
 CATALOG_ITEMS_ENDPOINT = "/v1/catalog/items"
 DEFAULT_CATEGORY_ID = 17036
@@ -119,9 +119,7 @@ class CsvExporter:
                     if isinstance(price_regular_raw, (int, float))
                     else ""
                 )
-                price = (
-                    price_raw / 100 if isinstance(price_raw, (int, float)) else ""
-                )
+                price = price_raw / 100 if isinstance(price_raw, (int, float)) else ""
 
                 name = item.get("name", "")
                 brand = brand_extractor.extract(name)
@@ -219,7 +217,9 @@ class LentaClient:
 
         for attempt in range(1, max_attempts + 1):
             try:
-                data = self.fetch_catalog_items(category_id=category_id, limit=limit, offset=offset)
+                data = self.fetch_catalog_items(
+                    category_id=category_id, limit=limit, offset=offset
+                )
                 items = data.get("items")
                 if not isinstance(items, list):
                     raise ValueError("Response does not contain 'items' list")
@@ -229,7 +229,9 @@ class LentaClient:
                 if attempt == max_attempts:
                     break
                 sleep_for = backoff_seconds * attempt
-                print(f"Request failed (attempt {attempt}/{max_attempts}), retrying in {sleep_for:.1f}s: {e}")
+                print(
+                    f"Request failed (attempt {attempt}/{max_attempts}), retrying in {sleep_for:.1f}s: {e}"
+                )
                 time.sleep(sleep_for)
 
         assert last_error is not None
